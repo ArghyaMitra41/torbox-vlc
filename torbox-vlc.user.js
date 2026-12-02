@@ -1,13 +1,17 @@
 // ==UserScript==
 // @name         TorBox WebDAV → Play in VLC
 // @namespace    https://webdav.torbox.app/
-// @version      1.1.0
+// @version      1.2.0
 // @updateURL    https://raw.githubusercontent.com/ArghyaMitra41/torbox-vlc/main/torbox-vlc.user.js
 // @downloadURL  https://raw.githubusercontent.com/ArghyaMitra41/torbox-vlc/main/torbox-vlc.user.js
-// @description  Adds a "▶ VLC" button under each video file on TorBox WebDAV. Copies the stream URL and runs the "Open Stream in VLC" macOS Shortcut.
+// @description  Adds a "▶ VLC" button under each video file on TorBox WebDAV. Copies the stream URL (with the matching saved account login) and runs the "Open Stream in VLC" macOS Shortcut.
 // @match        https://webdav.torbox.app/*
 // @grant        GM_setClipboard
 // @grant        GM_registerMenuCommand
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
+// @connect      webdav.torbox.app
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -75,13 +79,126 @@
     toastTimer = setTimeout(() => { el.style.opacity = '0'; }, 3000);
   }
 
-  function playInVlc(url) {
-    GM_setClipboard(url, 'text');
-    toast('Sent to VLC: ' + fileName(url));
+  // ---------- accounts ----------
+  // Logins live only in Tampermonkey's local storage (GM_setValue), never in this file:
+  // the script is published on GitHub.
+  function getAccounts() {
+    const list = GM_getValue('accounts', []);
+    return Array.isArray(list) ? list : [];
+  }
+
+  function setAccounts(list) {
+    GM_setValue('accounts', list);
+  }
+
+  // https://USER:PASS@host/path, with user and password percent-encoded (@ # : / etc.).
+  function withCreds(url, acc) {
+    const u = new URL(url);
+    return `${u.protocol}//${encodeURIComponent(acc.user)}:${encodeURIComponent(acc.pass)}@${u.host}${u.pathname}${u.search}`;
+  }
+
+  function basicAuth(acc) {
+    const bytes = new TextEncoder().encode(acc.user + ':' + acc.pass);
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return 'Basic ' + btoa(bin);
+  }
+
+  function topFolder(url) {
+    try {
+      return new URL(url).pathname.split('/').filter(Boolean)[0] || '';
+    } catch {
+      return '';
+    }
+  }
+
+  // Resolves to the HTTP status for this account on this URL (0 on network error/timeout).
+  // anonymous: true keeps the browser's own WebDAV login out of it and never shows a login dialog.
+  function probe(url, acc, method) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (status) => {
+        if (done) return;
+        done = true;
+        resolve(status);
+      };
+      const req = GM_xmlhttpRequest({
+        method,
+        url,
+        anonymous: true,
+        timeout: 5000,
+        headers: method === 'GET'
+          ? { Authorization: basicAuth(acc), Range: 'bytes=0-0' }
+          : { Authorization: basicAuth(acc) },
+        // For the GET fallback, stop as soon as headers arrive so a video is never downloaded.
+        onreadystatechange: (r) => {
+          if (method === 'GET' && r.readyState >= 2 && r.status) {
+            finish(r.status);
+            try { req.abort(); } catch { /* ignore */ }
+          }
+        },
+        onload: (r) => finish(r.status),
+        onerror: () => finish(0),
+        ontimeout: () => finish(0),
+        onabort: () => finish(0),
+      });
+    });
+  }
+
+  async function accountWorks(url, acc) {
+    let status = await probe(url, acc, 'HEAD');
+    if (status === 405 || status === 501) status = await probe(url, acc, 'GET');
+    return status >= 200 && status < 300;
+  }
+
+  // Remembers which account opened which top-level folder, for this page visit.
+  const folderAccount = new Map();
+
+  async function findAccount(url, accounts) {
+    if (accounts.length === 1) return accounts[0];
+    const folder = topFolder(url);
+    const preferred = [folderAccount.get(folder), GM_getValue('lastAccount', '')];
+    const ordered = [...accounts].sort((a, b) => {
+      const ra = preferred.indexOf(a.user), rb = preferred.indexOf(b.user);
+      return (ra < 0 ? 9 : ra) - (rb < 0 ? 9 : rb);
+    });
+    for (const acc of ordered) {
+      if (await accountWorks(url, acc)) {
+        folderAccount.set(folder, acc.user);
+        GM_setValue('lastAccount', acc.user);
+        return acc;
+      }
+    }
+    return null;
+  }
+
+  function runShortcut() {
+    location.href = 'shortcuts://run-shortcut?name=' + encodeURIComponent(SHORTCUT_NAME);
+  }
+
+  let clipboardTimer;
+  async function playInVlc(url) {
+    const accounts = getAccounts();
+    let target = url;
+    let who = '';
+    if (accounts.length) {
+      if (accounts.length > 1) toast('Finding the account for ' + fileName(url) + '…');
+      const acc = await findAccount(url, accounts);
+      if (!acc) {
+        toast('No saved account can open ' + fileName(url));
+        return;
+      }
+      target = withCreds(url, acc);
+      who = ' (' + acc.user + ')';
+    }
+    GM_setClipboard(target, 'text');
+    toast('Sent to VLC: ' + fileName(url) + who +
+      (accounts.length ? '' : ' (no saved login: add one from the Tampermonkey menu)'));
     // Give the clipboard write a moment, then trigger the Shortcut.
-    setTimeout(() => {
-      location.href = 'shortcuts://run-shortcut?name=' + encodeURIComponent(SHORTCUT_NAME);
-    }, 150);
+    setTimeout(runShortcut, 150);
+    // Don't leave the password on the clipboard: put the plain URL back after VLC has it.
+    clearTimeout(clipboardTimer);
+    if (target !== url) clipboardTimer = setTimeout(() => GM_setClipboard(url, 'text'), 8000);
   }
 
   // ---------- buttons ----------
@@ -135,4 +252,31 @@
 
   // ---------- menu ----------
   GM_registerMenuCommand('Play current page URL in VLC', () => playInVlc(location.href));
+
+  GM_registerMenuCommand('Add / update TorBox account', () => {
+    const user = (prompt('TorBox account email:') || '').trim();
+    if (!user) return;
+    const pass = prompt('Password for ' + user + ':');
+    if (!pass) return;
+    const list = getAccounts().filter((a) => a.user !== user);
+    list.push({ user, pass });
+    setAccounts(list);
+    toast('Saved account ' + user + ' (' + list.length + ' saved)');
+  });
+
+  GM_registerMenuCommand('Remove TorBox account', () => {
+    const list = getAccounts();
+    if (!list.length) return toast('No saved accounts');
+    const menu = list.map((a, i) => `${i + 1}. ${a.user}`).join('\n');
+    const n = parseInt(prompt('Remove which account?\n' + menu) || '', 10);
+    if (!(n >= 1 && n <= list.length)) return;
+    const [removed] = list.splice(n - 1, 1);
+    setAccounts(list);
+    toast('Removed ' + removed.user);
+  });
+
+  GM_registerMenuCommand('List TorBox accounts', () => {
+    const list = getAccounts();
+    toast(list.length ? 'Saved: ' + list.map((a) => a.user).join(', ') : 'No saved accounts');
+  });
 })();
