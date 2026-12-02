@@ -2,6 +2,8 @@
 // @name         TorBox WebDAV → Play in VLC
 // @namespace    https://webdav.torbox.app/
 // @version      1.1.0
+// @updateURL    https://raw.githubusercontent.com/ArghyaMitra41/torbox-vlc/main/torbox-vlc.user.js
+// @downloadURL  https://raw.githubusercontent.com/ArghyaMitra41/torbox-vlc/main/torbox-vlc.user.js
 // @description  Adds a "▶ VLC" button under each video file on TorBox WebDAV. Copies the stream URL and runs the "Open Stream in VLC" macOS Shortcut.
 // @match        https://webdav.torbox.app/*
 // @grant        GM_setClipboard
