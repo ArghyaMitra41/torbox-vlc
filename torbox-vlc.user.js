@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         TorBox WebDAV → Play in VLC
 // @namespace    https://webdav.torbox.app/
-// @version      1.0.0
-// @description  Adds a "▶ VLC" button next to video files on TorBox WebDAV. Copies the stream URL and runs the "Open Stream in VLC" macOS Shortcut.
+// @version      1.1.0
+// @description  Adds a "▶ VLC" button under each video file on TorBox WebDAV. Copies the stream URL and runs the "Open Stream in VLC" macOS Shortcut.
 // @match        https://webdav.torbox.app/*
 // @grant        GM_setClipboard
 // @grant        GM_registerMenuCommand
@@ -22,7 +22,8 @@
   const style = document.createElement('style');
   style.textContent = `
     .tbvlc-btn {
-      display: inline-block; margin-left: 8px; padding: 1px 8px;
+      display: block; width: fit-content; margin: 6px auto 0; align-self: center;
+      padding: 1px 8px;
       font: 600 12px/18px -apple-system, BlinkMacSystemFont, sans-serif;
       color: #fff; background: #f28c00; border: 0; border-radius: 4px;
       cursor: pointer; vertical-align: middle;
@@ -94,8 +95,10 @@
       a.setAttribute(MARK, '');
       if (!isVideoUrl(abs)) continue;
 
-      const btn = document.createElement('button');
-      btn.type = 'button';
+      // A <span role="button"> rather than a <button>: a <button> inside an <a> is invalid HTML.
+      const btn = document.createElement('span');
+      btn.setAttribute('role', 'button');
+      btn.tabIndex = 0;
       btn.className = 'tbvlc-btn';
       btn.textContent = '▶ VLC';
       btn.title = 'Play in VLC';
@@ -104,7 +107,14 @@
         e.stopPropagation();
         playInVlc(abs);
       });
-      a.insertAdjacentElement('afterend', btn);
+      btn.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        e.stopPropagation();
+        playInVlc(abs);
+      });
+      // Inside the tile (the anchor is the grid item), so it sits below the file name.
+      a.appendChild(btn);
     }
   }
 
